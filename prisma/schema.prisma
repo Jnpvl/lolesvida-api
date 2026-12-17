@@ -1,0 +1,95 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Player {
+  id        String   @id @default(cuid())
+  riotId    String
+  gameName  String
+  tagLine   String
+  puuid     String
+  region    String
+  lastSync  DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  challenges PlayerChallenge[]
+
+  @@unique([riotId, region])
+  @@unique([puuid, region])
+  @@map("players")
+}
+
+model MatchCache {
+  id          String   @id @default(cuid())
+  matchId     String   @unique
+  region      String
+  queueId     Int?
+  gameCreation BigInt?
+  gameDuration Int?
+  mapId       Int?
+  payload     String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([region])
+  @@map("match_cache")
+}
+
+model ChallengeDefinition {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  name        String
+  description String
+  category    String   @default("app")
+  metricKey   String
+  targetValue Float
+  unit        String   @default("count")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  playerProgress PlayerChallenge[]
+
+  @@map("challenge_definitions")
+}
+
+model PlayerChallenge {
+  id           String   @id @default(cuid())
+  playerId     String
+  challengeId  String
+  progress     Float    @default(0)
+  completed    Boolean  @default(false)
+  lastEvalAt   DateTime?
+  metaJson     String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  player    Player              @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  challenge ChallengeDefinition @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, challengeId])
+  @@map("player_challenges")
+}
+
+model PatchChange {
+  id           String   @id @default(cuid())
+  patchVersion String
+  championId   String
+  championName String
+  changeType   String
+  summary      String
+  detail       String?
+  source       String   @default("seed")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([patchVersion])
+  @@index([championId])
+  @@map("patch_changes")
+}
