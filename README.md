@@ -10,6 +10,40 @@ NestJS + TypeScript backend for the League of Legends personal performance MVP.
 - Rate-limit aware Riot client (429 + `Retry-After`), Postgres match cache by `matchId`
 - Data Dragon (champion names, icons, patch version)
 
+## Architecture
+
+```
+Next.js UI (:3005 local) ──HTTP──► NestJS API (:3001)
+                                      │
+                                      ├─ RiotService (limiter + retries + mocks)
+                                      ├─ MatchCacheService (Postgres by matchId)
+                                      ├─ Analysis modules (Pool / Tilt / Challenges / Patch)
+                                      └─ Prisma ──► PostgreSQL 16 (Docker Compose)
+```
+
+- **Ingress:** `GET /api/dashboard` builds the MVP payload for a Riot ID + region.
+- **Riot edge:** `RiotService` calls regional/platform hosts; without `RIOT_API_KEY` it serves deterministic mocks and sets `meta.dataSource: "mock"`.
+- **Persistence:** Prisma models for players, match cache, app challenges, and patch catalog.
+- **Analysis:** Summoner's Rift + ARAM queues only (`420/440/400/430/450`). Arena and other modes are ignored.
+
+## PostgreSQL cache strategy
+
+| Store | Key / scope | Purpose |
+|-------|-------------|---------|
+| `match_cache` | unique `matchId` | Persist full match-v5 JSON so repeat dashboard loads skip redundant match-v5 GETs |
+| In-memory TTL | account / mastery / league / challenges | Short-lived profile cache (`RIOT_PROFILE_TTL_SECONDS`, default 300s) |
+| `players` | riotId + region | Sync metadata + `lastSync` |
+| `player_challenges` | player + definition | App challenge progress |
+
+Match payloads are upserted after each live fetch. A second request for the same Riot ID reports `meta.matchCache.hits` for already-stored matches.
+
+## Riot rate limits
+
+- Local sliding-window limiter (~18 req/s and ~95 / 2 min) ahead of Riot Dev Key budgets.
+- On HTTP `429`, the client reads `Retry-After` (seconds or HTTP-date), waits with controlled backoff, and retries up to `RIOT_MAX_RETRIES` (default 3).
+- Structured JSON errors for Riot `404` / `401` / `403` / `429` (no process crash).
+- Prefer Postgres match cache + profile TTL to stay under platform limits during iterative UI use.
+
 ## Setup
 
 ```bash
@@ -42,15 +76,11 @@ Default port: `3001`. Health: `GET http://localhost:3001/api/health` (checks Pos
 - `challenge_definitions` / `player_challenges` — app-owned challenges
 - `patch_changes` — editable/seed patch catalog
 
-## Policies
+## Policies (Riot compliance)
 
-Post-game analysis only. No live-game advantage tools, no alternative MMR/ELO, no Arena augment/item winrates.
+Post-game analysis only. **No** live-game advantage tools, **no** alternative MMR/ELO, **no** Arena augment/item winrates.
 
-## Env
-
-See `.env.example`. Never commit real `RIOT_API_KEY` values. Default `DATABASE_URL` targets the Compose Postgres service (`lolesvida` / `lolesvida` on `localhost:5432`).
-
-Without `RIOT_API_KEY`, the API serves deterministic mock Riot payloads and sets `meta.dataSource: "mock"`. With a key, responses use live Riot data (`meta.dataSource: "riot"`), cache `match-v5` payloads in Postgres by `matchId`, and return structured JSON for Riot `404` / `401` / `403` / `429`.
+Legal pages and `/riot.txt` domain verification live on the Next.js frontend. Do not register an app in the Riot Developer Portal without Juan Pablo's explicit OK.
 
 ### Analysis engine (4 modules)
 
@@ -58,3 +88,9 @@ Without `RIOT_API_KEY`, the API serves deterministic mock Riot payloads and sets
 - **Tilt** — sessions with a `< 45 min` gap; winrate by game-in-session; stop rule
 - **Challenges** — Riot official + app challenges focused on winning / playing well
 - **Patch impact** — Data Dragon version × catalogued buffs/nerfs (clean fallback if unseeded)
+
+## Env
+
+See `.env.example`. Never commit real `RIOT_API_KEY` values. Default `DATABASE_URL` targets the Compose Postgres service (`lolesvida` / `lolesvida` on `localhost:5432`).
+
+Without `RIOT_API_KEY`, the API serves deterministic mock Riot payloads and sets `meta.dataSource: "mock"`. With a key, responses use live Riot data (`meta.dataSource: "riot"`), cache `match-v5` payloads in Postgres by `matchId`, and return structured JSON for Riot `404` / `401` / `403` / `429`.
