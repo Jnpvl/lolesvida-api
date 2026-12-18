@@ -8,15 +8,16 @@ datasource db {
 }
 
 model Player {
-  id        String   @id @default(cuid())
-  riotId    String
-  gameName  String
-  tagLine   String
-  puuid     String
-  region    String
-  lastSync  DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id            String    @id @default(cuid())
+  riotId        String
+  gameName      String
+  tagLine       String
+  puuid         String
+  region        String
+  lastSync      DateTime?
+  lastRefreshAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   challenges PlayerChallenge[]
 

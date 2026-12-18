@@ -68,6 +68,9 @@ Default port: `3001`. Health: `GET http://localhost:3001/api/health` (checks Pos
 | GET | `/api/health` | Health check (includes Postgres) |
 | GET | `/api/regions` | Supported platform regions |
 | GET | `/api/dashboard?riotId=Name%23TAG&region=na1` | Full MVP dashboard payload |
+| POST | `/api/summoner/:region/:gameName/:tagLine/refresh` | Incremental match refresh + per-Riot-ID cooldown |
+
+Refresh returns `lastUpdatedAt`, `nextRefreshAt`, and `newMatchesAdded`. Inside the cooldown (`REFRESH_COOLDOWN_SECONDS`, default 120) it skips match-v5 downloads. After the cooldown it only fetches `matchId`s missing from Postgres.
 
 ## Persistence
 

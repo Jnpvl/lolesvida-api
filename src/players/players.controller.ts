@@ -3,6 +3,8 @@ import {
   Controller,
   Get,
   HttpException,
+  Param,
+  Post,
   Query,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -34,6 +36,27 @@ export class PlayersController {
   @Get('regions')
   regions() {
     return { regions: SUPPORTED_PLATFORMS };
+  }
+
+  @Post('summoner/:region/:gameName/:tagLine/refresh')
+  async refresh(
+    @Param('region') region: string,
+    @Param('gameName') gameName: string,
+    @Param('tagLine') tagLine: string,
+  ) {
+    try {
+      return await this.players.refreshSummoner(region, gameName, tagLine);
+    } catch (err) {
+      if (err instanceof HttpException) {
+        throw err;
+      }
+      throw new BadRequestException({
+        error: 'refresh_failed',
+        message:
+          err instanceof Error ? err.message : 'Failed to refresh summoner',
+        statusCode: 400,
+      });
+    }
   }
 
   @Get('dashboard')

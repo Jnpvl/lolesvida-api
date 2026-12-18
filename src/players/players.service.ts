@@ -1,4 +1,5 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiotService } from '../riot/riot.service';
 import { MatchCacheService } from '../riot/match-cache.service';
@@ -9,10 +10,28 @@ import { TiltService } from '../analysis/tilt.service';
 import { ChallengesService } from '../analysis/challenges.service';
 import { PatchService } from '../analysis/patch.service';
 import { DataDragonService } from '../datadragon/datadragon.service';
+import {
+  DEFAULT_REFRESH_COOLDOWN_SECONDS,
+  evaluateRefreshCooldown,
+  filterNewMatchIds,
+} from './refresh.util';
+
+export type RefreshResult = {
+  refreshed: boolean;
+  cooldownSeconds: number;
+  lastUpdatedAt: string | null;
+  nextRefreshAt: string;
+  newMatchesAdded: number;
+  matchIdsConsidered: number;
+  riotId: string;
+  region: string;
+  message: string;
+};
 
 @Injectable()
 export class PlayersService {
   private readonly logger = new Logger(PlayersService.name);
+  private readonly cooldownSeconds: number;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -23,7 +42,13 @@ export class PlayersService {
     private readonly challenges: ChallengesService,
     private readonly patch: PatchService,
     private readonly ddragon: DataDragonService,
-  ) {}
+    private readonly config: ConfigService,
+  ) {
+    this.cooldownSeconds = Number(
+      this.config.get('REFRESH_COOLDOWN_SECONDS') ??
+        DEFAULT_REFRESH_COOLDOWN_SECONDS,
+    );
+  }
 
   parseRiotId(riotId: string): { gameName: string; tagLine: string } {
     const cleaned = riotId.trim();
@@ -88,6 +113,14 @@ export class PlayersService {
       data: { lastSync: new Date() },
     });
 
+    const refreshed = await this.prisma.player.findUnique({
+      where: { id: player.id },
+    });
+    const gate = evaluateRefreshCooldown(
+      refreshed?.lastRefreshAt ?? null,
+      this.cooldownSeconds,
+    );
+
     return {
       meta: {
         riotId: displayRiotId,
@@ -99,6 +132,10 @@ export class PlayersService {
         matchCount: matches.length,
         matchCache: { hits: cacheHits, misses: cacheMisses },
         lastSync: new Date().toISOString(),
+        lastUpdatedAt: gate.lastUpdatedAt?.toISOString() ?? null,
+        nextRefreshAt: gate.nextRefreshAt.toISOString(),
+        refreshCooldownSeconds: this.cooldownSeconds,
+        refreshAvailable: gate.allowed,
       },
       rank: league,
       pool,
@@ -108,6 +145,114 @@ export class PlayersService {
         app: appChallenges,
       },
       patchImpact,
+    };
+  }
+
+  /**
+   * Incremental refresh: only fetch match-v5 for matchIds missing in Postgres.
+   * Respects per-Riot-ID cooldown stored via `Player.lastRefreshAt`.
+   */
+  async refreshSummoner(
+    region: string,
+    gameName: string,
+    tagLine: string,
+  ): Promise<RefreshResult> {
+    const platform = normalizePlatform(region);
+    const account = await this.riot.resolveAccount(
+      decodeURIComponent(gameName),
+      decodeURIComponent(tagLine),
+      platform,
+    );
+    const displayRiotId = `${account.gameName}#${account.tagLine}`;
+
+    const player = await this.prisma.player.upsert({
+      where: {
+        riotId_region: { riotId: displayRiotId, region: platform },
+      },
+      create: {
+        riotId: displayRiotId,
+        gameName: account.gameName,
+        tagLine: account.tagLine,
+        puuid: account.puuid,
+        region: platform,
+      },
+      update: {
+        puuid: account.puuid,
+        gameName: account.gameName,
+        tagLine: account.tagLine,
+      },
+    });
+
+    const gate = evaluateRefreshCooldown(
+      player.lastRefreshAt,
+      this.cooldownSeconds,
+    );
+
+    if (!gate.allowed) {
+      return {
+        refreshed: false,
+        cooldownSeconds: this.cooldownSeconds,
+        lastUpdatedAt: gate.lastUpdatedAt?.toISOString() ?? null,
+        nextRefreshAt: gate.nextRefreshAt.toISOString(),
+        newMatchesAdded: 0,
+        matchIdsConsidered: 0,
+        riotId: displayRiotId,
+        region: platform,
+        message: 'Refresh cooldown active; match-v5 was not called.',
+      };
+    }
+
+    const ids = await this.riot.getMatchIds(account.puuid, platform, 30);
+    const existing = await this.prisma.matchCache.findMany({
+      where: { matchId: { in: ids } },
+      select: { matchId: true },
+    });
+    const known = new Set(existing.map((row) => row.matchId));
+    const missing = filterNewMatchIds(ids, known);
+
+    let newMatchesAdded = 0;
+    for (const matchId of missing) {
+      try {
+        const raw = (await this.riot.getMatch(
+          matchId,
+          platform,
+          account.puuid,
+        )) as MatchDto;
+        await this.matchCache.saveMatch(matchId, platform, raw);
+        newMatchesAdded += 1;
+      } catch (err) {
+        if (err instanceof HttpException) {
+          throw err;
+        }
+        this.logger.warn(
+          `Refresh skipped match ${matchId}: ${String(err)}`,
+        );
+      }
+    }
+
+    const now = new Date();
+    await this.prisma.player.update({
+      where: { id: player.id },
+      data: { lastRefreshAt: now, lastSync: now },
+    });
+
+    const nextRefreshAt = new Date(
+      now.getTime() + this.cooldownSeconds * 1000,
+    );
+
+    return {
+      refreshed: true,
+      cooldownSeconds: this.cooldownSeconds,
+      lastUpdatedAt: now.toISOString(),
+      nextRefreshAt: nextRefreshAt.toISOString(),
+      newMatchesAdded,
+      matchIdsConsidered: ids.length,
+      riotId: displayRiotId,
+      region: platform,
+      message:
+        newMatchesAdded === 0
+          ? 'Refresh complete; no new matchIds to download.'
+          : `Refresh complete; added ${newMatchesAdded} new match(es).`,
     };
   }
 
