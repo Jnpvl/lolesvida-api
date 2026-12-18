@@ -14,7 +14,7 @@ coverage/
 *.pem
 *.key
 
-# Prisma / SQLite local DB
+# Local database artifacts
 prisma/*.db
 prisma/*.db-journal
 *.db

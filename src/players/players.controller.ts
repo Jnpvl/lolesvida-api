@@ -3,17 +3,31 @@ import {
   Controller,
   Get,
   Query,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { PlayersService } from './players.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { SUPPORTED_PLATFORMS } from '../riot/regions';
 
 @Controller('api')
 export class PlayersController {
-  constructor(private readonly players: PlayersService) {}
+  constructor(
+    private readonly players: PlayersService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   @Get('health')
-  health() {
-    return { ok: true, service: 'leagueapp-backend' };
+  async health() {
+    try {
+      await this.prisma.$queryRaw`SELECT 1`;
+      return { ok: true, service: 'leagueapp-backend', database: 'up' };
+    } catch {
+      throw new ServiceUnavailableException({
+        ok: false,
+        service: 'leagueapp-backend',
+        database: 'down',
+      });
+    }
   }
 
   @Get('regions')
