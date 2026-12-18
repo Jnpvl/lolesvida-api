@@ -51,3 +51,10 @@ Post-game analysis only. No live-game advantage tools, no alternative MMR/ELO, n
 See `.env.example`. Never commit real `RIOT_API_KEY` values. Default `DATABASE_URL` targets the Compose Postgres service (`lolesvida` / `lolesvida` on `localhost:5432`).
 
 Without `RIOT_API_KEY`, the API serves deterministic mock Riot payloads and sets `meta.dataSource: "mock"`. With a key, responses use live Riot data (`meta.dataSource: "riot"`), cache `match-v5` payloads in Postgres by `matchId`, and return structured JSON for Riot `404` / `401` / `403` / `429`.
+
+### Analysis engine (4 modules)
+
+- **Pool** — SR + ARAM queues only; classifies *mains*, *traps*, and *opportunities*
+- **Tilt** — sessions with a `< 45 min` gap; winrate by game-in-session; stop rule
+- **Challenges** — Riot official + app challenges focused on winning / playing well
+- **Patch impact** — Data Dragon version × catalogued buffs/nerfs (clean fallback if unseeded)

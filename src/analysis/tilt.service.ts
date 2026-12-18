@@ -1,20 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { ANALYZED_QUEUES } from '../riot/regions';
 import { MatchDto, participantFor } from './match.types';
-
-const SESSION_GAP_MS = 45 * 60 * 1000;
-
-type SessionGame = {
-  matchId: string;
-  win: boolean;
-  gameCreation: number;
-  hour: number;
-  indexInSession: number;
-  kda: number;
-};
+import {
+  groupIntoSessions,
+  SESSION_GAP_MS,
+  winrateBySessionSlot,
+} from './sessions';
 
 @Injectable()
 export class TiltService {
+  readonly sessionGapMs = SESSION_GAP_MS;
+
   analyze(matches: MatchDto[], puuid: string) {
     const games = matches
       .filter((m) => ANALYZED_QUEUES.has(m.info.queueId))
@@ -29,7 +25,7 @@ export class TiltService {
           win: me.win,
           gameCreation: m.info.gameCreation,
           end,
-          hour: new Date(m.info.gameCreation).getHours(),
+          hour: new Date(m.info.gameCreation).getUTCHours(),
           kda: (me.kills + me.assists) / Math.max(1, me.deaths),
         };
       })
@@ -43,50 +39,8 @@ export class TiltService {
       kda: number;
     }>;
 
-    const sessions: SessionGame[][] = [];
-    let current: SessionGame[] = [];
-    let lastEnd = 0;
-
-    for (const g of games) {
-      if (current.length && g.gameCreation - lastEnd > SESSION_GAP_MS) {
-        sessions.push(current);
-        current = [];
-      }
-      current.push({
-        matchId: g.matchId,
-        win: g.win,
-        gameCreation: g.gameCreation,
-        hour: g.hour,
-        indexInSession: current.length + 1,
-        kda: g.kda,
-      });
-      lastEnd = g.end;
-    }
-    if (current.length) sessions.push(current);
-
-    const bySlot: Record<string, { games: number; wins: number }> = {
-      '1': { games: 0, wins: 0 },
-      '2': { games: 0, wins: 0 },
-      '3': { games: 0, wins: 0 },
-      '4+': { games: 0, wins: 0 },
-    };
-
-    for (const session of sessions) {
-      session.forEach((g, i) => {
-        const key = i === 0 ? '1' : i === 1 ? '2' : i === 2 ? '3' : '4+';
-        bySlot[key].games += 1;
-        if (g.win) bySlot[key].wins += 1;
-      });
-    }
-
-    const winrateByGameInSession = Object.entries(bySlot).map(
-      ([slot, v]) => ({
-        gameInSession: slot,
-        games: v.games,
-        wins: v.wins,
-        winrate: v.games ? Math.round((v.wins / v.games) * 1000) / 10 : 0,
-      }),
-    );
+    const sessions = groupIntoSessions(games, this.sessionGapMs);
+    const winrateByGameInSession = winrateBySessionSlot(sessions);
 
     const hourBuckets = Array.from({ length: 24 }, (_, hour) => ({
       hour,
@@ -101,7 +55,7 @@ export class TiltService {
       .filter((h) => h.games > 0)
       .map((h) => ({
         hour: h.hour,
-        label: `${String(h.hour).padStart(2, '0')}:00`,
+        label: `${String(h.hour).padStart(2, '0')}:00 UTC`,
         games: h.games,
         winrate: Math.round((h.wins / h.games) * 1000) / 10,
       }));
@@ -117,35 +71,32 @@ export class TiltService {
         ? 2
         : recent.reduce((s, g) => s + g.kda, 0) / recent.length;
     const lateSessionPenalty =
-      lastSession.length >= 4
-        ? 0.15
-        : lastSession.length >= 3
-          ? 0.08
-          : 0;
+      lastSession.length >= 4 ? 0.15 : lastSession.length >= 3 ? 0.08 : 0;
 
-    let tiltScore = (1 - recentWr) * 0.6 + (recentKda < 2 ? 0.25 : 0) + lateSessionPenalty;
+    let tiltScore =
+      (1 - recentWr) * 0.6 + (recentKda < 2 ? 0.25 : 0) + lateSessionPenalty;
     tiltScore = Math.min(1, Math.max(0, tiltScore));
 
     let indicator: 'calm' | 'warming' | 'tilted' = 'calm';
     if (tiltScore >= 0.55) indicator = 'tilted';
     else if (tiltScore >= 0.35) indicator = 'warming';
 
-    const slot4 = bySlot['4+'];
-    const slot1 = bySlot['1'];
+    const slotMap = Object.fromEntries(
+      winrateByGameInSession.map((s) => [s.gameInSession, s]),
+    );
+    const slot4 = slotMap['4+'];
+    const slot1 = slotMap['1'];
     const lateDrop =
+      slot4 &&
+      slot1 &&
       slot4.games >= 3 &&
       slot1.games >= 3 &&
-      slot4.wins / slot4.games + 0.08 < slot1.wins / slot1.games;
+      slot4.winrate + 8 < slot1.winrate;
 
-    const stopRule = lateDrop
-      ? 'Stop after 3 games in a session — your winrate drops sharply from game 4 onward.'
-      : indicator === 'tilted'
-        ? 'Take a break now: recent form and session length suggest tilt. Come back later.'
-        : indicator === 'warming'
-          ? 'Cap this session at 2 more games, then stop if you lose one.'
-          : 'You are in a stable window. Suggested stop: after any 2-loss streak or at 4 games.';
+    const stopRule = this.buildStopRule(indicator, lateDrop);
 
     return {
+      sessionGapMinutes: this.sessionGapMs / 60_000,
       sessionCount: sessions.length,
       currentSessionLength: lastSession.length,
       winrateByGameInSession,
@@ -158,5 +109,21 @@ export class TiltService {
       },
       stopRule,
     };
+  }
+
+  private buildStopRule(
+    indicator: 'calm' | 'warming' | 'tilted',
+    lateDrop: boolean,
+  ): string {
+    if (lateDrop) {
+      return 'Stop after 3 games in a session — your winrate drops sharply from game 4 onward.';
+    }
+    if (indicator === 'tilted') {
+      return 'Take a break now: recent form and session length suggest tilt. Come back later.';
+    }
+    if (indicator === 'warming') {
+      return 'Cap this session at 2 more games, then stop if you lose one.';
+    }
+    return 'You are in a stable window. Suggested stop: after any 2-loss streak or at 4 games.';
   }
 }

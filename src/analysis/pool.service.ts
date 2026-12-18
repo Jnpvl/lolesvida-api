@@ -7,6 +7,10 @@ import {
   SR_QUEUES,
 } from '../riot/regions';
 import { MatchDto, participantFor } from './match.types';
+import {
+  classifyPoolChampion,
+  PoolClassification,
+} from './pool-classify';
 
 type ChampAgg = {
   championId: number;
@@ -15,9 +19,9 @@ type ChampAgg = {
   kills: number;
   deaths: number;
   assists: number;
+  srGames: number;
+  aramGames: number;
   queues: Record<string, number>;
-  masteryPoints?: number;
-  masteryLevel?: number;
 };
 
 @Injectable()
@@ -41,10 +45,21 @@ export class PoolService {
       ]),
     );
 
+    let analyzedGames = 0;
+    let srGames = 0;
+    let aramGames = 0;
+
     for (const match of matches) {
       if (!ANALYZED_QUEUES.has(match.info.queueId)) continue;
       const me = participantFor(match, puuid);
       if (!me) continue;
+
+      analyzedGames += 1;
+      const isSr = SR_QUEUES.has(match.info.queueId);
+      const isAram = ARAM_QUEUES.has(match.info.queueId);
+      if (isSr) srGames += 1;
+      if (isAram) aramGames += 1;
+
       const agg = byChamp.get(me.championId) ?? {
         championId: me.championId,
         games: 0,
@@ -52,6 +67,8 @@ export class PoolService {
         kills: 0,
         deaths: 0,
         assists: 0,
+        srGames: 0,
+        aramGames: 0,
         queues: {},
       };
       agg.games += 1;
@@ -59,6 +76,8 @@ export class PoolService {
       agg.kills += me.kills;
       agg.deaths += me.deaths;
       agg.assists += me.assists;
+      if (isSr) agg.srGames += 1;
+      if (isAram) agg.aramGames += 1;
       const q = queueLabel(match.info.queueId);
       agg.queues[q] = (agg.queues[q] ?? 0) + 1;
       byChamp.set(me.championId, agg);
@@ -67,10 +86,13 @@ export class PoolService {
     const rows = [...byChamp.values()].map((agg) => {
       const wr = agg.games ? agg.wins / agg.games : 0;
       const mastery = masteryMap.get(agg.championId);
-      const kda =
-        (agg.kills + agg.assists) / Math.max(1, agg.deaths);
+      const kda = (agg.kills + agg.assists) / Math.max(1, agg.deaths);
       const mode = Object.entries(agg.queues).sort((a, b) => b[1] - a[1])[0]?.[0];
-      const isAramHeavy = (agg.queues['ARAM'] ?? 0) >= agg.games / 2;
+      const classification = classifyPoolChampion(
+        agg.games,
+        wr,
+        mastery?.points ?? 0,
+      );
       return {
         championId: agg.championId,
         championName: this.ddragon.championName(agg.championId),
@@ -82,10 +104,12 @@ export class PoolService {
         kda: Math.round(kda * 100) / 100,
         queues: agg.queues,
         primaryQueue: mode ?? 'Unknown',
-        mapFocus: isAramHeavy ? 'ARAM' : "Summoner's Rift",
+        mapFocus: agg.aramGames >= agg.srGames ? 'ARAM' : "Summoner's Rift",
+        srGames: agg.srGames,
+        aramGames: agg.aramGames,
         masteryPoints: mastery?.points ?? 0,
         masteryLevel: mastery?.level ?? 0,
-        classification: this.classify(agg.games, wr, mastery?.points ?? 0),
+        classification: this.toApiClassification(classification),
       };
     });
 
@@ -93,37 +117,29 @@ export class PoolService {
 
     const mains = rows.filter((r) => r.classification === 'main');
     const traps = rows.filter((r) => r.classification === 'trap');
-    const situational = rows.filter((r) => r.classification === 'situational');
+    const opportunities = rows.filter((r) => r.classification === 'opportunity');
+    // Frontend still reads `situational` — populated with opportunity picks.
+    const situational = opportunities;
 
     return {
       summary: {
-        analyzedGames: matches.filter((m) =>
-          ANALYZED_QUEUES.has(m.info.queueId),
-        ).length,
+        analyzedGames,
         uniqueChampions: rows.length,
-        srGames: matches.filter((m) => SR_QUEUES.has(m.info.queueId)).length,
-        aramGames: matches.filter((m) => ARAM_QUEUES.has(m.info.queueId))
-          .length,
+        srGames,
+        aramGames,
       },
       mains,
       traps,
+      opportunities,
       situational,
       all: rows,
     };
   }
 
-  /**
-   * Real mains: enough volume + strong winrate (boosted by mastery).
-   * Trap picks: several games but poor winrate.
-   */
-  private classify(
-    games: number,
-    winrate: number,
-    masteryPoints: number,
-  ): 'main' | 'trap' | 'situational' {
-    const masteryBoost = masteryPoints > 80_000 ? 0.03 : 0;
-    if (games >= 5 && winrate + masteryBoost >= 0.52) return 'main';
-    if (games >= 4 && winrate <= 0.4) return 'trap';
-    return 'situational';
+  private toApiClassification(
+    c: PoolClassification,
+  ): 'main' | 'trap' | 'opportunity' | 'situational' {
+    if (c === 'other') return 'situational';
+    return c;
   }
 }

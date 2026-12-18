@@ -105,7 +105,8 @@ const challenges = [
   {
     slug: 'comeback',
     name: 'Comeback limpio',
-    description: 'Gana después de estar en desventaja temprana (gold diff negativo a 15) jugando bien.',
+    description:
+      'Gana en SR absorbiendo presión temprana (≥5 muertes) pero cerrando con KDA ≥ 2.5 — sin incentivar intencional feeding.',
     category: 'app',
     metricKey: 'comeback_wins',
     targetValue: 2,
@@ -113,7 +114,7 @@ const challenges = [
   },
 ];
 
-const patchChanges = [
+const patchChangeTemplates = [
   {
     patchVersion: '15.6',
     championId: 'Ahri',
@@ -212,6 +213,16 @@ const patchChanges = [
   },
 ];
 
+/** Also seed the live Data Dragon major.minor so patch impact can resolve exact matches. */
+const EXTRA_PATCH_VERSIONS = ['16.24'];
+
+const patchChanges = [
+  ...patchChangeTemplates,
+  ...EXTRA_PATCH_VERSIONS.flatMap((version) =>
+    patchChangeTemplates.map((row) => ({ ...row, patchVersion: version })),
+  ),
+];
+
 async function main() {
   for (const c of challenges) {
     await prisma.challengeDefinition.upsert({
@@ -229,9 +240,13 @@ async function main() {
   }
 
   await prisma.patchChange.deleteMany({ where: { source: 'seed' } });
-  await prisma.patchChange.createMany({ data: patchChanges.map((p) => ({ ...p, source: 'seed' })) });
+  await prisma.patchChange.createMany({
+    data: patchChanges.map((p) => ({ ...p, source: 'seed' })),
+  });
 
-  console.log(`Seeded ${challenges.length} challenges and ${patchChanges.length} patch changes.`);
+  console.log(
+    `Seeded ${challenges.length} challenges and ${patchChanges.length} patch changes.`,
+  );
 }
 
 main()

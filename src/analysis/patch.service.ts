@@ -10,6 +10,27 @@ type PoolChamp = {
   classification: string;
 };
 
+export function normalizePatchVersion(ddragonVersion: string): string {
+  const parts = ddragonVersion.split('.');
+  if (parts.length >= 2) return `${parts[0]}.${parts[1]}`;
+  return ddragonVersion;
+}
+
+export function championMatchesFocus(
+  change: { championId: string; championName: string },
+  focusKeys: Set<string>,
+  focusNames: Set<string>,
+): boolean {
+  const id = change.championId.toLowerCase();
+  const name = change.championName.toLowerCase().replace(/[^a-z']/g, '');
+  const nameKey = name.replace(/'/g, '');
+  return (
+    focusKeys.has(id) ||
+    focusNames.has(nameKey) ||
+    focusKeys.has(nameKey)
+  );
+}
+
 @Injectable()
 export class PatchService {
   constructor(
@@ -21,39 +42,40 @@ export class PatchService {
     mains: PoolChamp[];
     all: PoolChamp[];
   }) {
-    const patchVersion = this.normalizePatch(this.ddragon.getPatchVersion());
+    const dataDragonVersion = this.ddragon.getPatchVersion();
+    const patchVersion = normalizePatchVersion(dataDragonVersion);
+
     let changes = await this.prisma.patchChange.findMany({
       where: { patchVersion },
       orderBy: { championName: 'asc' },
     });
 
+    let catalogStatus: 'exact' | 'fallback' | 'empty' = 'exact';
     if (changes.length === 0) {
       changes = await this.prisma.patchChange.findMany({
         orderBy: [{ patchVersion: 'desc' }, { championName: 'asc' }],
-        take: 30,
+        take: 40,
       });
+      catalogStatus = changes.length === 0 ? 'empty' : 'fallback';
     }
 
+    const focusPool = [
+      ...pool.mains,
+      ...pool.all.filter((c) => c.classification === 'main'),
+      ...pool.all.slice(0, 8),
+    ];
     const focusKeys = new Set(
-      [...pool.mains, ...pool.all.slice(0, 8)].map((c) =>
-        c.championKey.toLowerCase(),
-      ),
+      focusPool.map((c) => c.championKey.toLowerCase()),
     );
     const focusNames = new Set(
-      [...pool.mains, ...pool.all.slice(0, 8)].map((c) =>
+      focusPool.map((c) =>
         c.championName.toLowerCase().replace(/[^a-z]/g, ''),
       ),
     );
 
-    const relevant = changes.filter((c) => {
-      const id = c.championId.toLowerCase();
-      const name = c.championName.toLowerCase().replace(/[^a-z']/g, '');
-      return (
-        focusKeys.has(id) ||
-        focusNames.has(name.replace(/'/g, '')) ||
-        focusKeys.has(name.replace(/[^a-z]/g, ''))
-      );
-    });
+    const relevant = changes.filter((c) =>
+      championMatchesFocus(c, focusKeys, focusNames),
+    );
 
     let score = 0;
     for (const c of relevant) {
@@ -66,18 +88,17 @@ export class PatchService {
     else if (score <= -2) verdict = 'hurts';
     else if (relevant.length > 0) verdict = 'mixed';
 
-    const verdictText =
-      verdict === 'helps'
-        ? 'This patch leans in favor of your mains / most-played pool.'
-        : verdict === 'hurts'
-          ? 'This patch pressures several of your frequent champions — expect a tougher climb on those picks.'
-          : verdict === 'mixed'
-            ? 'Mixed impact: some of your pool is buffed and some nerfed. Prefer the buffed mains when possible.'
-            : 'No major catalogued changes hit your current pool hard. Play as usual and reassess next patch.';
+    const verdictText = this.buildVerdictText(verdict, catalogStatus);
 
     return {
-      patchVersion: changes[0]?.patchVersion ?? patchVersion,
-      dataDragonVersion: this.ddragon.getPatchVersion(),
+      patchVersion:
+        catalogStatus === 'exact'
+          ? patchVersion
+          : (changes[0]?.patchVersion ?? patchVersion),
+      requestedPatchVersion: patchVersion,
+      dataDragonVersion,
+      catalogStatus,
+      usingCatalogFallback: catalogStatus === 'fallback',
       verdict,
       verdictText,
       netScore: score,
@@ -97,10 +118,27 @@ export class PatchService {
     };
   }
 
-  private normalizePatch(ddragonVersion: string) {
-    // 15.6.1 -> 15.6
-    const parts = ddragonVersion.split('.');
-    if (parts.length >= 2) return `${parts[0]}.${parts[1]}`;
-    return ddragonVersion;
+  private buildVerdictText(
+    verdict: 'helps' | 'hurts' | 'mixed' | 'neutral',
+    catalogStatus: 'exact' | 'fallback' | 'empty',
+  ): string {
+    if (catalogStatus === 'empty') {
+      return 'Patch catalog is empty for this environment. Play as usual until changes are seeded.';
+    }
+    const fallbackNote =
+      catalogStatus === 'fallback'
+        ? ' (showing nearest catalogued patch — current Data Dragon patch not seeded yet)'
+        : '';
+
+    if (verdict === 'helps') {
+      return `This patch leans in favor of your mains / most-played pool.${fallbackNote}`;
+    }
+    if (verdict === 'hurts') {
+      return `This patch pressures several of your frequent champions — expect a tougher climb on those picks.${fallbackNote}`;
+    }
+    if (verdict === 'mixed') {
+      return `Mixed impact: some of your pool is buffed and some nerfed. Prefer the buffed mains when possible.${fallbackNote}`;
+    }
+    return `No major catalogued changes hit your current pool hard. Play as usual and reassess next patch.${fallbackNote}`;
   }
 }
