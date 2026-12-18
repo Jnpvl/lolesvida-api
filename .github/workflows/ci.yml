@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, unit, e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lolesvida
+          POSTGRES_PASSWORD: lolesvida
+          POSTGRES_DB: lolesvida
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lolesvida -d lolesvida"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://lolesvida:lolesvida@localhost:5432/lolesvida?schema=public
+      PORT: '3001'
+      CORS_ORIGINS: http://127.0.0.1:5173,http://localhost:5173
+      # Deterministic mock Riot — do not set RIOT_API_KEY in CI
+      DDRAGON_BASE_URL: https://ddragon.leagueoflegends.com
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prisma generate
+        run: npx prisma generate
+
+      - name: Prisma migrate
+        run: npx prisma migrate deploy
+
+      - name: Seed challenge catalog
+        run: npm run prisma:seed
+
+      - name: Build
+        run: npm run build
+
+      - name: Unit tests
+        run: npm test -- --runInBand
+
+      - name: E2E tests (health + mock dashboard)
+        run: npm run test:e2e -- --runInBand

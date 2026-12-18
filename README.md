@@ -142,6 +142,21 @@ Legal pages and `/riot.txt` domain verification live on the Next.js frontend. Do
 - **Challenges** — Riot official + app challenges focused on winning / playing well
 - **Patch impact** — Data Dragon version × catalogued buffs/nerfs (clean fallback if unseeded)
 
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) on `push`/`pull_request` to `main`:
+
+1. Postgres 16 service  
+2. `npm ci` → `prisma generate` → `migrate deploy` → seed → `npm run build` → `npm test` → `npm run test:e2e`  
+
+No `RIOT_API_KEY` in CI (mock Riot). No auto-deploy / auto-merge.
+
+Local e2e (Compose Postgres must be up):
+
+```bash
+npm run test:e2e
+```
+
 ## Env
 
 See `.env.example`. Never commit real `RIOT_API_KEY` values. Default `DATABASE_URL` targets the Compose Postgres service (`lolesvida` / `lolesvida` on `localhost:5432`).
