@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiotService } from '../riot/riot.service';
+import { MatchCacheService } from '../riot/match-cache.service';
 import { normalizePlatform } from '../riot/regions';
 import { MatchDto } from '../analysis/match.types';
 import { PoolService } from '../analysis/pool.service';
@@ -16,6 +17,7 @@ export class PlayersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly riot: RiotService,
+    private readonly matchCache: MatchCacheService,
     private readonly pool: PoolService,
     private readonly tilt: TiltService,
     private readonly challenges: ChallengesService,
@@ -59,7 +61,10 @@ export class PlayersService {
       },
     });
 
-    const matches = await this.loadMatches(account.puuid, platform);
+    const { matches, cacheHits, cacheMisses } = await this.loadMatches(
+      account.puuid,
+      platform,
+    );
     const [masteries, league, officialRaw] = await Promise.all([
       this.riot.getChampionMastery(account.puuid, platform),
       this.riot.getLeagueEntries(account.puuid, platform),
@@ -88,9 +93,11 @@ export class PlayersService {
         riotId: displayRiotId,
         region: platform,
         puuid: account.puuid,
+        dataSource: this.riot.dataSource,
         usingMockData: this.riot.usingMock,
         patchVersion: this.ddragon.getPatchVersion(),
         matchCount: matches.length,
+        matchCache: { hits: cacheHits, misses: cacheMisses },
         lastSync: new Date().toISOString(),
       },
       rank: league,
@@ -104,18 +111,28 @@ export class PlayersService {
     };
   }
 
-  private async loadMatches(puuid: string, platform: string): Promise<MatchDto[]> {
+  private async loadMatches(
+    puuid: string,
+    platform: string,
+  ): Promise<{
+    matches: MatchDto[];
+    cacheHits: number;
+    cacheMisses: number;
+  }> {
     const ids = await this.riot.getMatchIds(puuid, platform, 30);
     const matches: MatchDto[] = [];
+    let cacheHits = 0;
+    let cacheMisses = 0;
 
     for (const matchId of ids) {
-      const cached = await this.prisma.matchCache.findUnique({
-        where: { matchId },
-      });
-      if (cached) {
-        matches.push(JSON.parse(cached.payload) as MatchDto);
+      const cached = await this.matchCache.getByMatchId(matchId);
+      if (cached.source === 'postgres' && cached.match) {
+        matches.push(cached.match);
+        cacheHits += 1;
         continue;
       }
+
+      cacheMisses += 1;
       try {
         const raw = (await this.riot.getMatch(
           matchId,
@@ -123,29 +140,15 @@ export class PlayersService {
           puuid,
         )) as MatchDto;
         matches.push(raw);
-        await this.prisma.matchCache.upsert({
-          where: { matchId },
-          create: {
-            matchId,
-            region: platform,
-            queueId: raw.info?.queueId ?? null,
-            gameCreation: raw.info?.gameCreation
-              ? BigInt(raw.info.gameCreation)
-              : null,
-            gameDuration: raw.info?.gameDuration ?? null,
-            mapId: raw.info?.mapId ?? null,
-            payload: JSON.stringify(raw),
-          },
-          update: {
-            payload: JSON.stringify(raw),
-            queueId: raw.info?.queueId ?? null,
-          },
-        });
+        await this.matchCache.saveMatch(matchId, platform, raw);
       } catch (err) {
+        if (err instanceof HttpException) {
+          throw err;
+        }
         this.logger.warn(`Failed to load match ${matchId}: ${String(err)}`);
       }
     }
 
-    return matches;
+    return { matches, cacheHits, cacheMisses };
   }
 }

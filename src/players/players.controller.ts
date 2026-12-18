@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Controller,
   Get,
+  HttpException,
   Query,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -41,17 +42,31 @@ export class PlayersController {
     @Query('region') region?: string,
   ) {
     if (!riotId?.includes('#')) {
-      throw new BadRequestException('Query riotId is required (Name#TAG)');
+      throw new BadRequestException({
+        error: 'invalid_riot_id',
+        message: 'Query riotId is required (Name#TAG)',
+        statusCode: 400,
+      });
     }
     if (!region) {
-      throw new BadRequestException('Query region is required (e.g. na1)');
+      throw new BadRequestException({
+        error: 'invalid_region',
+        message: 'Query region is required (e.g. na1)',
+        statusCode: 400,
+      });
     }
     try {
       return await this.players.getDashboard(riotId, region);
     } catch (err) {
-      throw new BadRequestException(
-        err instanceof Error ? err.message : 'Failed to build dashboard',
-      );
+      if (err instanceof HttpException) {
+        throw err;
+      }
+      throw new BadRequestException({
+        error: 'dashboard_failed',
+        message:
+          err instanceof Error ? err.message : 'Failed to build dashboard',
+        statusCode: 400,
+      });
     }
   }
 }
