@@ -13,13 +13,13 @@ NestJS + TypeScript backend for the League of Legends personal performance MVP.
 ## Architecture
 
 ```
-Next.js UI (:5173 local) ──HTTP──► NestJS API (:3001)
-                                      │
-                                      ├─ RiotService (limiter + retries + mocks)
-                                      ├─ MatchCacheService (Postgres by matchId)
-                                      ├─ DataDragonService (versions + champion icons → Postgres)
-                                      ├─ Analysis modules (Pool / Tilt / Challenges / Patch)
-                                      └─ Prisma ──► PostgreSQL 16 (Docker Compose)
+Next.js UI (NEXT_PUBLIC_API_URL) ──HTTP──► NestJS API (:3001)
+                                              │ CORS_ORIGINS
+                                              ├─ RiotService (limiter + retries + mocks)
+                                              ├─ MatchCacheService (Postgres by matchId)
+                                              ├─ DataDragonService (versions + champion icons → Postgres)
+                                              ├─ Analysis modules (Pool / Tilt / Challenges / Patch)
+                                              └─ Prisma ──► PostgreSQL 16 (Docker Compose)
 ```
 
 - **Ingress:** `GET /api/dashboard` builds the MVP payload for a Riot ID + region.
@@ -63,6 +63,38 @@ npm run start:dev
 ```
 
 Default port: `3001`. Health: `GET http://localhost:3001/api/health` (checks Postgres connectivity).
+
+On boot the API validates required env (`DATABASE_URL`, valid `PORT`, non-empty `CORS_ORIGINS`) and refuses to start if they are missing or invalid.
+
+## Connect the Next.js frontend (`leagueapp/frontend`)
+
+1. Backend `.env` — allow the UI origin(s):
+
+```bash
+CORS_ORIGINS=http://127.0.0.1:5173,http://localhost:5173,http://localhost:3000
+```
+
+2. Frontend `.env.local` (from `frontend/.env.example`) — point at this API:
+
+```bash
+NEXT_PUBLIC_API_URL=http://127.0.0.1:3001
+```
+
+3. Run API on `:3001`, then UI (`npx next dev -H 127.0.0.1 -p 5173`). All browser fetches go through `NEXT_PUBLIC_API_URL` (no hardcoded API host in app code).
+
+Legacy `CORS_ORIGIN` still works if `CORS_ORIGINS` is unset.
+
+## Docker (backend image)
+
+Multi-stage `Dockerfile` builds a production Nest image (Prisma client generated at build time). **Do not deploy** without Juan Pablo's explicit OK.
+
+```bash
+docker build -t lolesvida-api .
+# Example local run (Postgres must be reachable from the container):
+# docker run --rm -p 3001:3001 --env-file .env lolesvida-api
+```
+
+Required at runtime: `DATABASE_URL`, `CORS_ORIGINS` (or `CORS_ORIGIN`). `PORT` defaults to `3001`.
 
 ## Endpoints
 
@@ -113,5 +145,13 @@ Legal pages and `/riot.txt` domain verification live on the Next.js frontend. Do
 ## Env
 
 See `.env.example`. Never commit real `RIOT_API_KEY` values. Default `DATABASE_URL` targets the Compose Postgres service (`lolesvida` / `lolesvida` on `localhost:5432`).
+
+| Variable | Required | Notes |
+|----------|----------|--------|
+| `DATABASE_URL` | yes | Postgres connection string |
+| `PORT` | no | Default `3001` |
+| `CORS_ORIGINS` | yes* | Comma-separated browser origins (*defaults to local Next ports if unset) |
+| `CORS_ORIGIN` | no | Legacy single/multi-origin alias |
+| `RIOT_API_KEY` | no | Live Riot data when set |
 
 Without `RIOT_API_KEY`, the API serves deterministic mock Riot payloads and sets `meta.dataSource: "mock"`. With a key, responses use live Riot data (`meta.dataSource: "riot"`), cache `match-v5` payloads in Postgres by `matchId`, and return structured JSON for Riot `404` / `401` / `403` / `429`.

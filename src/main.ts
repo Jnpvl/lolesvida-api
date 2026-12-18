@@ -1,15 +1,29 @@
+import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { EnvValidationError, loadAppEnv } from './config/env';
 
 async function bootstrap() {
+  let appEnv;
+  try {
+    appEnv = loadAppEnv();
+  } catch (err) {
+    const message =
+      err instanceof EnvValidationError
+        ? err.message
+        : `Env validation failed: ${String(err)}`;
+    console.error(message);
+    process.exit(1);
+  }
+
   const app = await NestFactory.create(AppModule);
-  const originEnv = process.env.CORS_ORIGIN ?? 'http://localhost:3002';
-  const origin = originEnv.includes(',')
-    ? originEnv.split(',').map((value) => value.trim()).filter(Boolean)
-    : originEnv;
-  app.enableCors({ origin, credentials: true });
-  const port = Number(process.env.PORT ?? 3001);
-  await app.listen(port);
-  console.log(`Backend listening on http://localhost:${port}`);
+  app.enableCors({
+    origin: appEnv.corsOrigins,
+    credentials: true,
+  });
+  await app.listen(appEnv.port);
+  console.log(
+    `Backend listening on http://localhost:${appEnv.port} (CORS: ${appEnv.corsOrigins.join(', ')})`,
+  );
 }
 bootstrap();
