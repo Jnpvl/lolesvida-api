@@ -110,7 +110,10 @@ describe('PatchService.analyzeImpact', () => {
     });
     expect(result.catalogStatus).toBe('fallback');
     expect(result.usingCatalogFallback).toBe(true);
-    expect(result.verdictText).toContain('nearest catalogued patch');
+    expect(result.requestedPatchVersion).toBe('16.24');
+    expect(result.catalogNotice).toContain('16.24');
+    expect(result.catalogNotice).toContain('15.6');
+    expect(result.verdictText.toLowerCase()).toContain('catálogo');
   });
 
   it('reports empty catalog without crashing', async () => {
@@ -124,5 +127,6 @@ describe('PatchService.analyzeImpact', () => {
     const result = await service.analyzeImpact({ mains: [], all: [] });
     expect(result.catalogStatus).toBe('empty');
     expect(result.verdict).toBe('neutral');
+    expect(result.catalogNotice).toContain('patch:import');
   });
 });

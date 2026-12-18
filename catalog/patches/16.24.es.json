@@ -1,0 +1,50 @@
+{
+  "patchVersion": "16.24",
+  "locale": "es",
+  "source": "catalog",
+  "notes": "Notas editables del parche — actualizar este archivo y correr npm run patch:import -- catalog/patches/16.24.es.json",
+  "changes": [
+    {
+      "championId": "Ahri",
+      "championName": "Ahri",
+      "changeType": "buff",
+      "summary": "Más daño en Q y charm un poco más largo.",
+      "detail": "Orbe de engaño +5 de daño base; charm retocado para presencia en mid."
+    },
+    {
+      "championId": "Jinx",
+      "championName": "Jinx",
+      "changeType": "buff",
+      "summary": "Mejor splash de cohetes y AS del pasivo.",
+      "detail": "Radio de Fishbones y bonus de Get Excited! aumentados."
+    },
+    {
+      "championId": "LeeSin",
+      "championName": "Lee Sin",
+      "changeType": "nerf",
+      "summary": "Menos armadura temprana y daño de Q.",
+      "detail": "Armadura base -2; Sonic Wave temprano reduce daño."
+    },
+    {
+      "championId": "Yasuo",
+      "championName": "Yasuo",
+      "changeType": "nerf",
+      "summary": "Escudo tarda más en regresar al inicio.",
+      "detail": "CD del escudo de Way of the Wanderer más largo antes del 9."
+    },
+    {
+      "championId": "Lux",
+      "championName": "Lux",
+      "changeType": "buff",
+      "summary": "Ultimate con menos CD en rangos altos.",
+      "detail": "Final Spark -10s en rangos 2–3."
+    },
+    {
+      "championId": "Thresh",
+      "championName": "Thresh",
+      "changeType": "adjustment",
+      "summary": "Hook más permisivo; linterna un poco más débil.",
+      "detail": "Death Sentence más indulgente; escudo de Dark Passage reducido."
+    }
+  ]
+}

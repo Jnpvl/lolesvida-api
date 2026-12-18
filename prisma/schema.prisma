@@ -94,3 +94,26 @@ model PatchChange {
   @@index([championId])
   @@map("patch_changes")
 }
+
+/** Latest Data Dragon version synced from versions.json */
+model DataDragonCache {
+  id        String   @id @default("current")
+  version   String
+  syncedAt  DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("ddragon_cache")
+}
+
+/** Champion metadata + icon filename from champion.json */
+model ChampionCache {
+  key       Int      @id
+  id        String
+  name      String
+  imageFull String
+  version   String
+  updatedAt DateTime @updatedAt
+
+  @@index([id])
+  @@map("champion_cache")
+}

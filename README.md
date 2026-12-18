@@ -13,10 +13,11 @@ NestJS + TypeScript backend for the League of Legends personal performance MVP.
 ## Architecture
 
 ```
-Next.js UI (:3005 local) ──HTTP──► NestJS API (:3001)
+Next.js UI (:5173 local) ──HTTP──► NestJS API (:3001)
                                       │
                                       ├─ RiotService (limiter + retries + mocks)
                                       ├─ MatchCacheService (Postgres by matchId)
+                                      ├─ DataDragonService (versions + champion icons → Postgres)
                                       ├─ Analysis modules (Pool / Tilt / Challenges / Patch)
                                       └─ Prisma ──► PostgreSQL 16 (Docker Compose)
 ```
@@ -31,6 +32,8 @@ Next.js UI (:3005 local) ──HTTP──► NestJS API (:3001)
 | Store | Key / scope | Purpose |
 |-------|-------------|---------|
 | `match_cache` | unique `matchId` | Persist full match-v5 JSON so repeat dashboard loads skip redundant match-v5 GETs |
+| `ddragon_cache` | id=`current` | Latest Data Dragon version from `versions.json` |
+| `champion_cache` | champion numeric `key` | Champion id/name/icon filename for icon URLs |
 | In-memory TTL | account / mastery / league / challenges | Short-lived profile cache (`RIOT_PROFILE_TTL_SECONDS`, default 300s) |
 | `players` | riotId + region | Sync metadata + `lastSync` |
 | `player_challenges` | player + definition | App challenge progress |
@@ -76,8 +79,23 @@ Refresh returns `lastUpdatedAt`, `nextRefreshAt`, and `newMatchesAdded`. Inside 
 
 - `players` — Riot ID, PUUID, region, last sync
 - `match_cache` — match-v5 JSON by matchId (rate-limit friendly)
+- `ddragon_cache` / `champion_cache` — Data Dragon version + champion icons
 - `challenge_definitions` / `player_challenges` — app-owned challenges
 - `patch_changes` — editable/seed patch catalog
+
+## Data Dragon + patch catalog
+
+On API boot, `DataDragonService` fetches the latest `versions.json` + `champion.json`, stores them in Postgres, and builds champion icon URLs under `cdn/<version>/img/champion/…`. If Riot CDN is unreachable, it restores the last sync from Postgres (then a static name map).
+
+```bash
+# Refresh version + champion rows without starting Nest
+npm run ddragon:sync
+
+# Load / replace Spanish (or any locale) notes for one patch — no business-code edits
+npm run patch:import -- catalog/patches/16.24.es.json
+```
+
+Editable catalogs live under `catalog/patches/*.json`. When Data Dragon is ahead of the catalog, patch impact returns `catalogStatus: "fallback"` plus a clear Spanish notice instead of inventing notes.
 
 ## Policies (Riot compliance)
 

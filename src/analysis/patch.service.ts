@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataDragonService } from '../datadragon/datadragon.service';
+import { resolvePatchCatalog } from './patch-catalog';
 
 type PoolChamp = {
   championId: number;
@@ -45,19 +46,21 @@ export class PatchService {
     const dataDragonVersion = this.ddragon.getPatchVersion();
     const patchVersion = normalizePatchVersion(dataDragonVersion);
 
-    let changes = await this.prisma.patchChange.findMany({
+    const exact = await this.prisma.patchChange.findMany({
       where: { patchVersion },
       orderBy: { championName: 'asc' },
     });
 
-    let catalogStatus: 'exact' | 'fallback' | 'empty' = 'exact';
-    if (changes.length === 0) {
-      changes = await this.prisma.patchChange.findMany({
+    let fallback: typeof exact = [];
+    if (exact.length === 0) {
+      fallback = await this.prisma.patchChange.findMany({
         orderBy: [{ patchVersion: 'desc' }, { championName: 'asc' }],
         take: 40,
       });
-      catalogStatus = changes.length === 0 ? 'empty' : 'fallback';
     }
+
+    const resolved = resolvePatchCatalog(patchVersion, exact, fallback);
+    const changes = resolved.changes;
 
     const focusPool = [
       ...pool.mains,
@@ -88,17 +91,19 @@ export class PatchService {
     else if (score <= -2) verdict = 'hurts';
     else if (relevant.length > 0) verdict = 'mixed';
 
-    const verdictText = this.buildVerdictText(verdict, catalogStatus);
+    const verdictText = this.buildVerdictText(
+      verdict,
+      resolved.catalogStatus,
+      resolved.notice,
+    );
 
     return {
-      patchVersion:
-        catalogStatus === 'exact'
-          ? patchVersion
-          : (changes[0]?.patchVersion ?? patchVersion),
+      patchVersion: resolved.catalogPatchVersion ?? patchVersion,
       requestedPatchVersion: patchVersion,
       dataDragonVersion,
-      catalogStatus,
-      usingCatalogFallback: catalogStatus === 'fallback',
+      catalogStatus: resolved.catalogStatus,
+      usingCatalogFallback: resolved.catalogStatus === 'fallback',
+      catalogNotice: resolved.notice,
       verdict,
       verdictText,
       netScore: score,
@@ -121,24 +126,24 @@ export class PatchService {
   private buildVerdictText(
     verdict: 'helps' | 'hurts' | 'mixed' | 'neutral',
     catalogStatus: 'exact' | 'fallback' | 'empty',
+    notice: string,
   ): string {
     if (catalogStatus === 'empty') {
-      return 'Patch catalog is empty for this environment. Play as usual until changes are seeded.';
+      return notice;
     }
-    const fallbackNote =
-      catalogStatus === 'fallback'
-        ? ' (showing nearest catalogued patch — current Data Dragon patch not seeded yet)'
-        : '';
 
-    if (verdict === 'helps') {
-      return `This patch leans in favor of your mains / most-played pool.${fallbackNote}`;
+    const base =
+      verdict === 'helps'
+        ? 'This patch leans in favor of your mains / most-played pool.'
+        : verdict === 'hurts'
+          ? 'This patch pressures several of your frequent champions — expect a tougher climb on those picks.'
+          : verdict === 'mixed'
+            ? 'Mixed impact: some of your pool is buffed and some nerfed. Prefer the buffed mains when possible.'
+            : 'No major catalogued changes hit your current pool hard. Play as usual and reassess next patch.';
+
+    if (catalogStatus === 'fallback') {
+      return `${base} ${notice}`;
     }
-    if (verdict === 'hurts') {
-      return `This patch pressures several of your frequent champions — expect a tougher climb on those picks.${fallbackNote}`;
-    }
-    if (verdict === 'mixed') {
-      return `Mixed impact: some of your pool is buffed and some nerfed. Prefer the buffed mains when possible.${fallbackNote}`;
-    }
-    return `No major catalogued changes hit your current pool hard. Play as usual and reassess next patch.${fallbackNote}`;
+    return base;
   }
 }
